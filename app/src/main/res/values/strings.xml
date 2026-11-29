@@ -10,7 +10,7 @@
     <string name="about_section_tech">技术栈</string>
     <string name="about_developer">开发者</string>
     <!-- 想改署名，改下面这一行即可 -->
-    <string name="about_developer_name">TakaHoshino</string>
+    <string name="about_developer_name">moxiao9414</string>
     <string name="about_package">包名</string>
     <string name="about_data_bridge">数据桥</string>
     <string name="about_device">设备</string>
