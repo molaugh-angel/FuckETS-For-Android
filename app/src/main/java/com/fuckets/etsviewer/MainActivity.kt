@@ -9,32 +9,22 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.fuckets.etsviewer.databinding.ActivityMainBinding
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private val adapter = GroupAdapter()
     private val blobAnimators = mutableListOf<Animator>()
-
-    /** Shizuku 未运行的提示弹窗正在显示中（避免下拉刷新连发弹窗） */
-    private var shizukuDialogShowing = false
-
-    private val permListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        AppLog.i("Main", "权限回调 requestCode=$requestCode, grantResult=$grantResult")
-        if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            loadData()
-        } else {
-            showStatus("Shizuku 权限被拒绝，无法读取受限目录")
-        }
-    }
+    private var loadJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,7 +67,7 @@ class MainActivity : AppCompatActivity() {
         binding.recyclerView.adapter = adapter
         binding.swipeRefresh.setOnRefreshListener {
             AppLog.i("Main", "用户下拉刷新")
-            ensurePermissionAndLoad()
+            loadData()
         }
 
         setupDock()
@@ -88,18 +78,19 @@ class MainActivity : AppCompatActivity() {
             confirmDelete(
                 "删除第 $index 组？",
                 "将永久删除该组的 ${names.size} 个资源文件夹：\n" +
-                    names.joinToString("\n") { "· $it" }
+                    names.joinToString("\n") { "· $it" } +
+                    mirrorDeleteNote()
             ) { doDelete(names) }
         }
         adapter.onRequestDeletePart = { part ->
             confirmDelete(
                 "删除 ${part.title}？",
-                "将永久删除资源文件夹：\n· ${part.folderName}"
+                "将永久删除资源文件夹：\n· ${part.folderName}" +
+                    mirrorDeleteNote()
             ) { doDelete(listOf(part.folderName)) }
         }
 
-        Shizuku.addRequestPermissionResultListener(permListener)
-        ensurePermissionAndLoad()
+        loadData()
 
         // 首次启动：使用须知（5s 确认）→ GPL-2.0 许可证，之后检查更新
         FirstLaunchDialogs.showIfNeeded(this) {
@@ -121,7 +112,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupDock() {
         binding.dockRefresh.setOnClickListener {
             AppLog.i("Main", "Dock：刷新")
-            ensurePermissionAndLoad()
+            loadData()
         }
         binding.dockExpand.setOnClickListener {
             AppLog.i("Main", "Dock：展开全部")
@@ -143,6 +134,9 @@ class MainActivity : AppCompatActivity() {
                     GlassMenuPopup.Item(R.drawable.ic_auto_delete, "定时清理") {
                         showCleanupSettings()
                     },
+                    GlassMenuPopup.Item(R.drawable.ic_expand_more, "打开 ETS 并导出新版") {
+                        showExportInstructions()
+                    },
                     GlassMenuPopup.Item(R.drawable.ic_log, "运行日志") {
                         AppLog.i("Main", "打开日志页")
                         startActivity(Intent(this, LogActivity::class.java))
@@ -152,10 +146,52 @@ class MainActivity : AppCompatActivity() {
                         startActivity(Intent(this, AboutActivity::class.java))
                     }
                 ),
-                dividerAfter = setOf(1)
+                dividerAfter = setOf(2)
             )
         }
     }
+
+    /** 新版加密 papers 需要目标应用进程内的 LSPosed 导出桥。 */
+    private fun showExportInstructions() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("导出新版加密作业")
+            .setMessage(
+                "新版 ETS 的作业缓存位于应用私有目录，文本由本机 AndroidKeyStore 密钥加密。" +
+                    "\n\n使用前请确认：\n" +
+                    "1. 已安装 LSPosed（或兼容的 Xposed 框架）；\n" +
+                    "2. 已在模块作用域中勾选 com.ets100.secondary；\n" +
+                    "3. 已强制停止并重新启动 ETS。\n\n" +
+                    "点击“打开 ETS”后，模块会在 ETS 进程内调用其官方文本读取入口，" +
+                    "把解密结果通过本机回环服务写入本应用私有的 papers_plain 镜像。" +
+                    "返回本应用后点击刷新即可。"
+            )
+            .setNegativeButton("取消", null)
+            .setPositiveButton("打开 ETS") { _, _ -> launchEtsForExport() }
+            .show()
+    }
+
+    private fun launchEtsForExport() {
+        val intent = packageManager.getLaunchIntentForPackage(ResourceRepository.TARGET_PACKAGE)
+        if (intent == null) {
+            Toast.makeText(this, "未安装 ETS 学生端", Toast.LENGTH_LONG).show()
+            AppLog.w("Main", "无法找到 ${ResourceRepository.TARGET_PACKAGE}")
+            return
+        }
+        Toast.makeText(
+            this,
+            "ETS 中停留几秒后再返回刷新；失败请查看 LSPosed 日志 ETSViewerExporter",
+            Toast.LENGTH_LONG,
+        ).show()
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, PaperIngestService::class.java),
+        )
+        startActivity(intent)
+    }
+
+    private fun mirrorDeleteNote(): String =
+        "\n\n注意：当前显示的是本应用内的解密查看镜像。删除只会清理镜像，" +
+            "不会删除 ETS 私有目录中的原始加密作业。"
 
     // ---- 自动更新 ----
 
@@ -191,39 +227,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-        }
-    }
-
-    // ---- Shizuku 未运行提示 ----
-
-    private fun showShizukuNotRunningDialog() {
-        if (shizukuDialogShowing) return
-        shizukuDialogShowing = true
-        AppLog.w("Main", "Shizuku 未运行，弹窗引导")
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Shizuku 未运行")
-            .setMessage("读取受限目录需要 Shizuku 服务。\n\n· 已安装 Shizuku：点「启动 Shizuku」打开它并启动服务\n· 未安装：点「获取 Shizuku」前往官网下载")
-            .setPositiveButton("启动 Shizuku") { _, _ ->
-                launchShizuku()
-            }
-            .setNeutralButton("获取 Shizuku") { _, _ ->
-                openUrl("https://shizuku.rikka.app/zh-hans/")
-            }
-            .setNegativeButton("取消", null)
-            .setOnDismissListener { shizukuDialogShowing = false }
-            .show()
-    }
-
-    /** 拉起 Shizuku 应用；未安装则引导去下载页 */
-    private fun launchShizuku() {
-        val intent = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-        if (intent != null) {
-            AppLog.i("Main", "拉起 Shizuku 应用")
-            startActivity(intent)
-        } else {
-            AppLog.w("Main", "未安装 Shizuku，打开官网")
-            Toast.makeText(this, "未安装 Shizuku，请先获取", Toast.LENGTH_SHORT).show()
-            openUrl("https://shizuku.rikka.app/zh-hans/")
         }
     }
 
@@ -296,48 +299,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        loadJob?.cancel()
+        stopService(Intent(this, PaperIngestService::class.java))
         blobAnimators.forEach { it.cancel() }
         blobAnimators.clear()
-        ShizukuHelper.releaseUserService(this)
-        Shizuku.removeRequestPermissionResultListener(permListener)
         AppLog.i("Main", "onDestroy")
         super.onDestroy()
     }
 
-    private fun ensurePermissionAndLoad() {
-        val available = ShizukuHelper.isAvailable
-        val granted = ShizukuHelper.hasPermission
-        AppLog.i("Main", "检查 Shizuku: available=$available, granted=$granted, version=${ShizukuHelper.serverVersion()}")
-        ShizukuHelper.dumpServerInfo()
-        when {
-            !available -> {
-                showStatus("Shizuku 未运行。请先启动 Shizuku 服务后点「刷新」重试。")
-                showShizukuNotRunningDialog()
-            }
-            !granted -> {
-                showStatus("正在申请 Shizuku 权限…")
-                ShizukuHelper.requestPermission()
-            }
-            else -> loadData()
-        }
-    }
-
     private fun loadData() {
+        loadJob?.cancel()
         binding.swipeRefresh.isRefreshing = true
-        AppLog.i("Main", "开始加载数据 path=${ResourceRepository.BASE_PATH}")
+        AppLog.i("Main", "开始加载数据 path=${ResourceRepository.scanPath(this)}")
         val start = System.currentTimeMillis()
-        lifecycleScope.launch {
-            // 新版 Shizuku 已禁用 Shizuku.newProcess()，先把 UserService 通道建起来
-            val viaService = ShizukuHelper.prepareUserService(this@MainActivity)
-            AppLog.i("Main", "Shizuku 通道：${if (viaService) "UserService" else "newProcess（回退）"}")
+        loadJob = lifecycleScope.launch {
             val groups = withContext(Dispatchers.IO) { ResourceRepository.load(this@MainActivity) }
             val cost = System.currentTimeMillis() - start
             binding.swipeRefresh.isRefreshing = false
             if (groups.isEmpty()) {
-                AppLog.w("Main", "加载完成但无数据（耗时 ${cost}ms，通道=${if (viaService) "UserService" else "newProcess"}）")
+                AppLog.w("Main", "加载完成但无数据（耗时 ${cost}ms）")
                 showStatus(
-                    if (viaService) "没有找到可展示的数据（目录为空或所有文件夹都缺少 content.json）"
-                    else "读取失败：Shizuku 命令通道不可用。请确认 Shizuku 已运行并已授权，点「刷新」重试；仍失败请查看运行日志。"
+                    "没有找到可展示的数据。请启用本应用的 LSPosed 模块并勾选 ETS，" +
+                        "然后从菜单打开 ETS 一次，返回后刷新。"
                 )
             } else {
                 AppLog.i("Main", "加载完成：${groups.size} 组，耗时 ${cost}ms")
@@ -362,20 +345,17 @@ class MainActivity : AppCompatActivity() {
 
     /** 在 IO 线程执行删除，完成后提示结果并重新加载列表 */
     private fun doDelete(names: List<String>) {
-        if (!ShizukuHelper.isAvailable || !ShizukuHelper.hasPermission) {
-            Toast.makeText(this, "Shizuku 未就绪，无法删除", Toast.LENGTH_LONG).show()
-            AppLog.w("Main", "删除取消：Shizuku 不可用或无权限")
-            return
-        }
         binding.swipeRefresh.isRefreshing = true
         AppLog.i("Main", "开始删除 ${names.size} 个文件夹：$names")
         val start = System.currentTimeMillis()
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) { ResourceRepository.deleteFolders(names) }
+            val result = withContext(Dispatchers.IO) {
+                ResourceRepository.deleteFolders(this@MainActivity, names)
+            }
             val cost = System.currentTimeMillis() - start
             binding.swipeRefresh.isRefreshing = false
             val msg = if (result.failed.isEmpty()) {
-                "已删除 ${result.deleted} 个文件夹（${cost}ms）"
+                "已删除 ${result.deleted} 个解密镜像文件夹（${cost}ms）"
             } else {
                 "删除 ${result.deleted} 个成功，${result.failed.size} 个失败：${result.failed.joinToString()}"
             }

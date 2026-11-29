@@ -68,12 +68,7 @@ class AboutActivity : AppCompatActivity() {
         binding.tvDeveloper.text = getString(R.string.about_developer_name)
         binding.tvPackage.text = packageName
 
-        val shizuku = when {
-            !ShizukuHelper.isAvailable -> "未运行"
-            !ShizukuHelper.hasPermission -> "已运行 · 未授权"
-            else -> "已授权 · ${ShizukuHelper.serverVersion()}"
-        }
-        binding.tvShizuku.text = shizuku
+        binding.tvDataBridge.text = "LSPosed 导出 · 本机回环接收"
 
         val year = Calendar.getInstance().get(Calendar.YEAR)
         binding.tvCopyright.text = "© $year ${getString(R.string.app_name)}"
@@ -88,7 +83,7 @@ class AboutActivity : AppCompatActivity() {
         binding.tvTech.text = listOf(
             "Kotlin · Android SDK 34 · minSdk 26",
             "Material Components 1.12.0（Material 3 主题）",
-            "Shizuku API 13.0.0（shell 权限执行）",
+            "LSPosed API 82（目标进程内调用解密入口）",
             "AndroidX：AppCompat / RecyclerView / SwipeRefreshLayout / CoordinatorLayout / Core-KTX",
             "液态玻璃：RenderEffect 背景模糊 + LayerDrawable 分层高光（自绘，无三方库）",
             "org.json 解析 content.json"

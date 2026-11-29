@@ -140,10 +140,10 @@
 
                         <TextView
                             style="@style/AboutLabel"
-                            android:text="@string/about_shizuku" />
+                            android:text="@string/about_data_bridge" />
 
                         <TextView
-                            android:id="@+id/tvShizuku"
+                            android:id="@+id/tvDataBridge"
                             style="@style/AboutValue" />
                     </LinearLayout>
 

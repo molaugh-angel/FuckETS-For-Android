@@ -19,7 +19,8 @@ object UpdateChecker {
     private const val CHECK_URL = "https://molaugh-angel.github.io/appver/FuckETS.json"
 
     /** JSON 未提供下载地址时的兜底发布页 */
-    private const val FALLBACK_PAGE = "https://github.com/molaugh-angel/FuckEts/releases"
+    private const val FALLBACK_PAGE =
+        "https://github.com/TakaHoshino/FuckETS-For-Android/releases"
 
     private const val TIMEOUT_MS = 8_000
 
@@ -32,13 +33,17 @@ object UpdateChecker {
     /** 阻塞式检查更新；网络失败/解析失败返回 null（已写日志） */
     fun check(): Result? {
         AppLog.i("Update", "开始检查更新：$CHECK_URL")
-        val conn = (URL(CHECK_URL).openConnection() as HttpURLConnection).apply {
-            connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
-            // 防止 CDN 缓存旧版本
-            setRequestProperty("Cache-Control", "no-cache")
-        }
+        var conn: HttpURLConnection? = null
         return try {
+            conn = (URL(CHECK_URL).openConnection() as HttpURLConnection).apply {
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                useCaches = false
+                instanceFollowRedirects = true
+                // 防止 CDN 缓存旧版本
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("User-Agent", "FuckETS-Android")
+            }
             val code = conn.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
                 AppLog.w("Update", "检查更新失败：HTTP $code")
@@ -51,9 +56,9 @@ object UpdateChecker {
                 AppLog.w("Update", "版本 JSON 缺少 last-version 字段：${AppLog.truncate(body, 200)}")
                 return null
             }
-            val url = json.optString("url").ifBlank {
-                json.optString("download-url").ifBlank { FALLBACK_PAGE }
-            }
+            val url = safeHttpsUrl(json.optString("url"))
+                ?: safeHttpsUrl(json.optString("download-url"))
+                ?: FALLBACK_PAGE
             Result(latest, json.optString("update-log", ""), url).also {
                 AppLog.i("Update", "检查完成：最新版本 ${it.latestVersion}，当前版本 ${BuildConfig.VERSION_NAME}")
             }
@@ -61,7 +66,7 @@ object UpdateChecker {
             AppLog.w("Update", "检查更新异常：${e.message}")
             null
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }
 
@@ -75,5 +80,18 @@ object UpdateChecker {
             if (x != y) return x > y
         }
         return false
+    }
+
+    /** Only allow normal HTTPS links to prevent a compromised version feed opening local/file schemes. */
+    private fun safeHttpsUrl(value: String): String? {
+        if (value.isBlank()) return null
+        return try {
+            URL(value).takeIf {
+                it.protocol.equals("https", ignoreCase = true) &&
+                    !it.host.isNullOrBlank()
+            }?.toString()
+        } catch (_: Exception) {
+            null
+        }
     }
 }

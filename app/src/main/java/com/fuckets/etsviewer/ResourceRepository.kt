@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.text.HtmlCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /** 一个资源文件夹 */
 data class ResourceFolder(
@@ -57,15 +58,14 @@ fun cleanText(raw: String): String {
         .replace(MULTI_NEWLINE_REGEX, "\n\n")   // 连续空行压缩为一个
         .trim()
     if (raw.length != cleaned.length) {
-        AppLog.d("Text", "剥离 HTML：${raw.length} → ${cleaned.length} 字符，原文=${AppLog.truncate(raw, 120)}")
+        AppLog.d("Text", "剥离 HTML：${raw.length} → ${cleaned.length} 字符")
     }
     return cleaned
 }
 
 object ResourceRepository {
 
-    const val BASE_PATH =
-        "/storage/emulated/0/Android/data/com.ets100.secondary/files/Download/ETS_SECONDARY/resource"
+    const val TARGET_PACKAGE = "com.ets100.secondary"
 
     /** 排除的文件夹名 */
     private val EXCLUDED = setOf("common")
@@ -74,13 +74,18 @@ object ResourceRepository {
     private const val PREFS_GROUPING = "ets_grouping"
     private const val KEY_GROUPS = "groups_json"
 
+    fun scanPath(context: Context): String =
+        File(context.filesDir, PaperIngestService.MIRROR_DIR).absolutePath
+
+    private fun groupingKey(): String = "${KEY_GROUPS}_plain"
+
     /**
      * 加载全部文件夹 → 排除 common → 按时间排序 → 剔除无 content.json 的 → 分组：
      * 1. 已分组的（SharedPreferences 里有记录）保持原分组原顺序，不再重新分组；
      * 2. 新出现的文件夹按时间序以 A→B→C 为准分入新组（顺序回退即封箱另起），追加在后面。
      */
     fun load(context: Context): List<PartGroup> {
-        val all = listFolders()
+        val all = listFolders(context)
         AppLog.i("Repo", "扫描到文件夹 ${all.size} 个")
         val noJson = all.count { it.contentJson == null }
         if (noJson > 0) AppLog.w("Repo", "其中 $noJson 个缺少 content.json，已剔除")
@@ -144,18 +149,18 @@ object ResourceRepository {
     }
 
     /** 按保留天数清理过期试题文件夹；返回删除结果 */
-    fun cleanupOlderThan(retentionDays: Int): DeleteResult {
+    fun cleanupOlderThan(context: Context, retentionDays: Int): DeleteResult {
         val cutoffSec = System.currentTimeMillis() / 1000 - retentionDays.toLong() * 86_400
-        val old = listFolders().filter { it.timestamp < cutoffSec }.map { it.name }
+        val old = listFolders(context).filter { it.timestamp < cutoffSec }.map { it.name }
         AppLog.i("Repo", "定时清理：保留最近 $retentionDays 天，命中 ${old.size} 个过期文件夹")
         if (old.isEmpty()) return DeleteResult(0, emptyList())
-        return deleteFolders(old)
+        return deleteFolders(context, old)
     }
 
     /** 读取已保存的分组（每组是一串文件夹名） */
     private fun readStoredGroups(context: Context): List<List<String>> {
         val raw = context.getSharedPreferences(PREFS_GROUPING, Context.MODE_PRIVATE)
-            .getString(KEY_GROUPS, null) ?: return emptyList()
+            .getString(groupingKey(), null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { gi ->
@@ -177,18 +182,18 @@ object ResourceRepository {
             arr.put(inner)
         }
         context.getSharedPreferences(PREFS_GROUPING, Context.MODE_PRIVATE)
-            .edit().putString(KEY_GROUPS, arr.toString()).apply()
+            .edit().putString(groupingKey(), arr.toString()).apply()
     }
 
     /**
-     * 物理删除资源文件夹（不可恢复）。
-     * 走 ShizukuHelper.deleteRecursive()：UserService 通道下用 File API 删除并复核，
-     * 命令通道下用 rm -rf 再 ls 复核；非法文件夹名直接拒绝，防误删。
+     * 物理删除本应用私有镜像中的文件夹（不可恢复），ETS 原始作业不受影响。
+     * 非法文件夹名直接拒绝，防止路径逃逸或误删。
      */
-    fun deleteFolders(names: List<String>): DeleteResult {
+    fun deleteFolders(context: Context, names: List<String>): DeleteResult {
         var deleted = 0
         val failed = mutableListOf<String>()
         if (names.isEmpty()) return DeleteResult(0, failed)
+        val root = File(context.filesDir, PaperIngestService.MIRROR_DIR)
 
         for (name in names) {
             if (!isSafeFolderName(name)) {
@@ -196,14 +201,14 @@ object ResourceRepository {
                 failed += name
                 continue
             }
-            val path = "$BASE_PATH/$name"
-            if (!ShizukuHelper.deleteRecursive(path)) {
-                AppLog.e("Repo", "删除失败：$path")
+            val path = File(root, name)
+            if (!path.deleteRecursively() && path.exists()) {
+                AppLog.e("Repo", "删除失败：${path.absolutePath}")
                 failed += name
                 continue
             }
             deleted++
-            AppLog.i("Repo", "已删除：$path")
+            AppLog.i("Repo", "已删除解密镜像：${path.absolutePath}")
         }
         AppLog.i("Repo", "删除完成：成功 $deleted，失败 ${failed.size} $failed")
         return DeleteResult(deleted, failed)
@@ -216,28 +221,45 @@ object ResourceRepository {
             !name.contains("..") &&
             name.none { it == '/' || it == '\'' || it == '"' || it == '\n' || it == '\r' }
 
-    /** 列出 resource 目录下所有文件夹（排除 common），附带时间与 content.json 内容（批量扫描，一次通道调用） */
-    private fun listFolders(): List<ResourceFolder> {
-        val entries = ShizukuHelper.loadEntries(BASE_PATH)
-        if (entries == null) {
-            AppLog.e("Repo", "批量扫描失败（两条 Shizuku 通道均不可用），path=$BASE_PATH")
-            return emptyList()
-        }
-        AppLog.d("Repo", "批量扫描返回 ${entries.size} 项")
+    /** 读取本应用私有目录中的解密镜像。接收服务只在完整提交后替换该目录。 */
+    private fun listFolders(context: Context): List<ResourceFolder> {
+        val root = File(context.filesDir, PaperIngestService.MIRROR_DIR)
+        val directories = root.listFiles()
+            ?.filter { it.isDirectory && it.name !in EXCLUDED }
+            ?.sortedBy { it.name }
+            .orEmpty()
 
-        return entries.mapNotNull { e ->
-            if (e.name in EXCLUDED) return@mapNotNull null
-            if (e.content.isNullOrBlank()) {
-                AppLog.w("Repo", "[${e.name}] content.json 为空或读取失败")
+        AppLog.d("Repo", "扫描解密镜像：${root.absolutePath}，返回 ${directories.size} 项")
+        return directories.mapNotNull { dir ->
+            val contentFile = File(dir, "content.json")
+            val content = try {
+                if (contentFile.isFile) contentFile.readText(Charsets.UTF_8) else null
+            } catch (e: Throwable) {
+                AppLog.w("Repo", "[${dir.name}] 读取 content.json 失败", e)
+                null
             }
-            // 优先用文件夹名里的时间戳（连续数字串），否则用修改时间
-            val nameTs = NAME_TS_REGEX.find(e.name)?.value?.toLongOrNull()
+            if (content.isNullOrBlank()) {
+                AppLog.w("Repo", "[${dir.name}] content.json 为空或读取失败")
+            }
+
+            val sourceTs = try {
+                val meta = File(dir, PaperIngestService.SOURCE_META_FILE)
+                if (meta.isFile) {
+                    JSONObject(meta.readText(Charsets.UTF_8)).optLong("timestamp", 0L)
+                } else {
+                    0L
+                }
+            } catch (_: Throwable) {
+                0L
+            }.takeIf { it > 0L } ?: (dir.lastModified() / 1000L)
+
+            val nameTs = NAME_TS_REGEX.find(dir.name)?.value?.toLongOrNull()
             val sortTs = when {
-                nameTs == null -> e.tsSeconds
-                nameTs > 9_999_999_999L -> nameTs / 1000 // 毫秒转秒
+                nameTs == null -> sourceTs
+                nameTs > 9_999_999_999L -> nameTs / 1000
                 else -> nameTs
             }
-            ResourceFolder(e.name, sortTs, e.content)
+            ResourceFolder(dir.name, sortTs, content)
         }
     }
 
@@ -247,7 +269,7 @@ object ResourceRepository {
         val root = try {
             JSONObject(json)
         } catch (e: Exception) {
-            AppLog.e("Repo", "[${folder.name}] content.json 解析失败，前 300 字符=${AppLog.truncate(json, 300)}", e)
+            AppLog.e("Repo", "[${folder.name}] content.json 解析失败，长度=${json.length}", e)
             return null
         }
         val type = root.optString("structure_type")

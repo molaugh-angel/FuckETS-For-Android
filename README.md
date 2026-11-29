@@ -6,7 +6,51 @@
 
 ### 造福广大广东高中生
 
-通过 Shizuku API 提权读取 `/storage/emulated/0/Android/data/com.ets100.secondary/files/Download/ETS_SECONDARY/resource/` 下的资源文件夹，按时间分组展示内容。
+通过 LSPosed 在 `com.ets100.secondary` 进程内读取新版私有作业和旧版资源目录，把文本解密后交给本应用，按时间分组展示内容。
+
+## v2.2：适配新版 ETSTXT01 加密缓存
+
+新版 ETS 将部分作业包移动到应用私有的：
+
+```text
+/data/user/0/com.ets100.secondary/files/papers/
+```
+
+其中 JSON/TXT 等文本使用设备 Android Keystore 中的 `ets_secure_paper_v1` 密钥做 AES-256-GCM 加密。普通独立应用既读不到该私有目录，也访问不到目标应用的 Keystore 密钥。
+
+因此 v2.2 同时包含：
+
+1. **普通查看器**：只读取本应用自己的内部解密镜像，不需要 Shizuku 或存储权限。
+2. **LSPosed 导出桥**：仅加载到 `com.ets100.secondary` 进程，在该进程内调用原应用的 `PaperTextFiles` 解密入口。
+3. **本机回环接收**：查看器临时启动前台接收服务，ETS 进程通过 `127.0.0.1:38121` 流式发送文本；服务只绑定回环地址并校验高熵会话令牌。
+4. **解密镜像**：查看器把接收到的文本原子写入自己的私有目录：
+
+   ```text
+   /data/user/0/com.fuckets.etsviewer/files/papers_plain/
+   ```
+
+   后续 JSON 解析、分组和展示逻辑保持不变。
+
+### 使用步骤
+
+1. 安装本应用；
+2. 在 LSPosed 中启用本模块，并把作用域勾选为 `com.ets100.secondary`；
+3. 强制停止 ETS 后重新打开；
+4. 首次加载没有新版数据时，在 FuckETS 菜单中点击 **“打开 ETS 并导出新版”**；
+5. 在 ETS 停留几秒，返回 FuckETS 并刷新。
+
+日志排障关键字：
+
+```text
+ETSViewerExporter
+```
+
+说明：
+
+- 模块不会导出或硬编码原始 AES Key，只在 ETS 进程内调用其现有解密入口。
+- 当前实际入口为混淆类 `com.ets100.secondary.security.paper.k.a(File)`，代码中保留了语义类名的兼容回退。
+- 在解密镜像上长按删除或定时清理，只删除 `papers_plain` 查看缓存，不会删除 ETS 原始加密作业。
+- 旧版 `resource/` 目录也会由同一个 LSPosed 模块迁移，因此不再保留 Shizuku 代码。
 
 ## 本次修改（可读性优化）
 
@@ -19,33 +63,9 @@
 4. **每题只保留前 3 个答案**：Part B（`collector.3q5a`）递归收集的所有 `std` 数组，
    每个数组视为一道题，只取前 `MAX_ANSWERS_PER_QUESTION = 3` 条（常量在 `ResourceRepository.kt` 顶部）。
 
-## 本次修改（Shizuku 运行时修复 + 改名）
-
-1. **修复 `SecurityException: Permission Denial: newProcess`**：新版 Shizuku 服务端（v13）在**运行时**禁用了
-   `Shizuku.newProcess()`——即使权限已授予，调用也会被服务端拒绝（`newProcess ... requires permission`）。
-   这正是日志里「available=true, granted=true 但命令全部失败」的根因。
-   官方推荐的替代方案是 **UserService**：Shizuku 拉起一个以 shell(2000) 身份运行的独立进程，载入我们自己的类干活。
-   - 新增 `app/src/main/aidl/.../IUserFsService.aidl`：定义列目录 / 读文件 / 删除 / 执行命令接口。
-   - 新增 `UserFsService.kt`：运行在 shell 进程中的实现，用 Java File API（列目录、读文件、删除）+ `ProcessBuilder`（兜底命令）。
-     注意此类**不能用 AppLog**（依赖 App 进程 Context），失败原因经 `lastError()` 传回 App 进程写日志。
-   - `ShizukuHelper` 改为双通道自动择优：优先 UserService（`prepareUserService()` 在每次加载前绑定，8 秒超时），
-     服务端不支持时回退 `newProcess`。所有文件操作（listFolders / readFile / deleteRecursive）都封装在这里，
-     `ResourceRepository` 不再直接拼 shell 命令。
-   - `build.gradle` 开启 `buildFeatures.aidl true`；`MainActivity.onDestroy` 里 `releaseUserService()` 解绑。
-   - 依赖说明：`dev.rikka.shizuku:api` / `:provider` 仍固定 **13.0.0**（13.1.x 起 `newProcess` 在客户端被改为 private，
-     编译不过；13.0.0 保留 public 作回退通道）。UserService 在 13.0.0 中已完整支持。
-2. **包名改为 `com.fuckets.etsviewer`**：`applicationId`、`namespace`、源码目录、`IUserFsService.aidl` 的 package 全部同步。
-   UserService 的 ComponentName 用 `context.packageName` 动态取，不硬编码。
-3. **开发者署名**：`strings.xml` 的 `about_developer_name` 改为「HOSHINO、moxiao9414」，关于页直接读取。
-
 ## 本次修改（性能优化）
 
-1. **批量扫描替代 N+1 次跨进程调用（最大收益）**：原来每读一个文件夹的 `content.json` 都是一次
-   Binder IPC（UserService）或一个独立 shell 进程（回退通道），N 个文件夹 = N+1 次往返。
-   现在 `IUserFsService.loadEntries(basePath, offset, limit)` 一次调用拿回全部文件夹的名称/时间/内容：
-   - UserService 通道：分页拉取（50 条/页），防 Binder 事务 ~1MB 上限（TransactionTooLargeException）
-   - 回退通道：一条 shell 命令输出全量（`\u0001` 分隔字段、`\u0002` 分隔记录；合法 JSON 不含原始控制字符，安全）
-   - 已在 Linux sh 下实测：正常读取 / 缺 content.json / 空目录三种边界均正确
+1. **回环流式接收 + 原子提交**：避免一次 Binder 事务发送整库；ETS 端先请求 `/begin`，逐文件 `POST /file`，全部成功后再 `POST /commit`。任一文件失败会 `/abort` 并保留上一版可用镜像。
 2. **正则预编译**：`cleanText` 与解析路径的正则全部提升为顶层常量
    （原来每次调用临时构造 Regex 即编译，一次加载要编译几百次）。
 3. **Part 视图惰性构建**：折叠的组不再 inflate 子视图（大文本 + 可选中 TextView 布局很贵），
@@ -92,7 +112,7 @@
 - 页面内容：
   - **版本**：用 `PackageManager` 读取 `versionName` + 构建号（不依赖 `BuildConfig`，AGP 8 起默认不生成）
   - **开发者**：取自 `res/values/strings.xml` 的 `about_developer_name`，改署名只改这一行
-  - 包名、Shizuku 授权状态与服务版本、设备型号、Android 版本
+  - 包名、LSPosed/回环数据桥说明、设备型号、Android 版本
   - 功能简介、技术栈清单
   - 「查看运行日志」按钮直达日志页
 - 三张信息卡与日志页同样套用 `LiquidGlass.surface()` 玻璃背景。
@@ -105,10 +125,10 @@
   内存中还常驻最近 800 条，即使来不及写文件也能在日志页看到。
 - **App 内查看**：主界面右上角菜单 → **运行日志**，可刷新 / 复制 / 分享（导出为文本）/ 清空。
 - **关键埋点**：
+
   | 标签 | 记录内容 |
   | --- | --- |
-  | `Shizuku` | 服务可用性、权限状态与申请结果、Shizuku 版本号 |
-  | `Shell` | 每条执行的 shell 命令、耗时、exit code、stdout 长度、stderr 内容 |
+  | `ETSViewerExporter` | 目标进程内的来源选择、解密、回环传输和提交结果 |
   | `Repo` | 扫描到的文件夹数、缺 `content.json` 的文件夹、每个文件夹的 `structure_type`、解析出的题目/答案数量、JSON 解析异常 |
   | `Text` | HTML 剥离前后的字符数变化 |
   | `Adapter` / `Main` / `Crash` | 分组绑定情况、加载耗时、未捕获异常 |
@@ -117,10 +137,10 @@
 
 ## 功能逻辑
 
-1. 启动时检测 Shizuku 服务，未授权则弹窗申请权限
-2. 以 shell 身份执行命令列出 resource 目录下所有文件夹（**排除 `common`**）
+1. LSPosed 模块在 ETS 启动或 Activity 恢复时触发导出
+2. 优先读取私有 `papers`；没有时迁移旧版 `resource`；解密后经本机回环提交到本应用
 3. 按文件夹名中的时间戳（无则按修改时间）**按时间排序**
-4. 剔除没有 `content.json` 的文件夹，然后**按时间最接近的 3 个一组**分组
+4. 剔除没有 `content.json` 的文件夹；已有分组保持稳定，新文件夹按 A→B→C 顺序封箱分组
 5. 解析每组内文件夹的 `content.json`，按 `structure_type` 分类：
    - `collector.read` → **Part A**：显示 `info` 下的 `value`
    - `collector.3q5a` → **Part B**：显示所有 `"std": [...]` 数组中每个对象的 `value`，每个数组（即每题）只取前 3 条
@@ -136,19 +156,28 @@
 ## 构建方法
 
 1. 安装 Android Studio（含 Android SDK 34）
-2. 用 Android Studio 打开本目录 `ets-resource-viewer`
+2. 用 Android Studio 打开仓库根目录
 3. 等待 Gradle 同步完成后，Run → 安装到手机；或执行 `./gradlew assembleDebug` 生成 APK
+
+构建产物：
+
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
 
 ## 使用前提
 
-- 手机已安装并启动 **Shizuku**（ADB 激活或 root 激活均可）
-- 手机上存在目标应用 `com.ets100.secondary` 且资源目录已生成
+- 手机已安装 LSPosed（或兼容 Xposed 框架）
+- 在 LSPosed 中启用本应用，并勾选作用域 `com.ets100.secondary`
+- 手机上存在目标应用 `com.ets100.secondary` 且已下载作业
 
 ## 主要文件
 
 | 文件 | 说明 |
 | --- | --- |
-| `ShizukuHelper.kt` | Shizuku 权限申请与 shell 命令执行封装 |
+| `EtsExportHook.kt` | 仅加载进 ETS 进程的 LSPosed 入口 |
+| `EtsPaperExporter.kt` | 在 ETS 进程内读取/解密并投递给本机接收服务 |
+| `PaperIngestService.kt` | 回环流式接收、校验令牌并原子发布解密镜像 |
 | `ResourceRepository.kt` | 文件夹枚举、排序、分组、content.json 解析 |
-| `MainActivity.kt` | 主界面，权限流程与数据加载 |
+| `MainActivity.kt` | 主界面、导出引导与数据加载 |
 | `GroupAdapter.kt` | MD3 卡片列表适配器 |

@@ -11,7 +11,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.fuckets.etsviewer.databinding.ActivityLogBinding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 查看 / 复制 / 分享 / 清空本地日志文件 */
 class LogActivity : AppCompatActivity() {
@@ -60,9 +64,14 @@ class LogActivity : AppCompatActivity() {
     }
 
     private fun reload() {
-        binding.logText.text = AppLog.readAll()
-        binding.scrollView.post { binding.scrollView.fullScroll(View.FOCUS_DOWN) }
-        AppLog.d("LogActivity", "日志页刷新")
+        binding.btnRefresh.isEnabled = false
+        lifecycleScope.launch {
+            val text = withContext(Dispatchers.IO) { AppLog.readAll() }
+            binding.logText.text = text
+            binding.scrollView.post { binding.scrollView.fullScroll(View.FOCUS_DOWN) }
+            binding.btnRefresh.isEnabled = true
+            AppLog.d("LogActivity", "日志页刷新")
+        }
     }
 
     private fun currentText(): String = binding.logText.text?.toString().orEmpty()

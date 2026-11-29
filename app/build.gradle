@@ -11,8 +11,8 @@ android {
         applicationId "com.fuckets.etsviewer"
         minSdk 26
         targetSdk 34
-        versionCode 2
-        versionName "2.1"
+        versionCode 3
+        versionName "2.2"
     }
     buildTypes {
         release {
@@ -26,20 +26,12 @@ android {
     kotlinOptions { jvmTarget = '17' }
     buildFeatures {
         viewBinding true
-        // Shizuku UserService 需要 AIDL（AGP 8 起默认关闭，这里显式开启）
-        aidl true
         // 自动更新需要读取 BuildConfig.VERSION_NAME / VERSION_CODE
         buildConfig true
     }
 }
 
 dependencies {
-    // Shizuku API：13.1.x 起 Shizuku.newProcess() 被改为私有，
-    // 这里固定在 13.0.0（该版本 newProcess 仍为 public），否则无法以 shell 身份执行命令。
-    implementation 'dev.rikka.shizuku:api:13.0.0'
-    // Shizuku provider 声明所需的依赖（版本需与 api 一致）
-    implementation 'dev.rikka.shizuku:provider:13.0.0'
-
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.core:core-ktx:1.13.1'
@@ -53,4 +45,8 @@ dependencies {
     // 定时清理试题的周期任务
     implementation 'androidx.work:work-runtime-ktx:2.9.1'
     implementation 'org.json:json:20240303'
+
+    // Only needed while compiling the LSPosed entry point. It is provided
+    // by the Xposed/LSPosed runtime inside the target application process.
+    compileOnly 'de.robv.android.xposed:api:82'
 }

@@ -3,19 +3,19 @@
     <string name="app_name">FuckETS</string>
 
     <!-- 关于页 -->
-    <string name="about_slogan">FuckETS · ETS 试题资源分组阅读工具</string>
+    <string name="about_slogan">FuckETS · ETS 试题资源分组阅读与新版解密镜像工具</string>
     <string name="about_logo_desc">应用标志</string>
     <string name="about_section_basic">基本信息</string>
     <string name="about_section_intro">功能简介</string>
     <string name="about_section_tech">技术栈</string>
     <string name="about_developer">开发者</string>
     <!-- 想改署名，改下面这一行即可 -->
-    <string name="about_developer_name">HOSHINO、moxiao9414</string>
+    <string name="about_developer_name">TakaHoshino</string>
     <string name="about_package">包名</string>
-    <string name="about_shizuku">Shizuku</string>
+    <string name="about_data_bridge">数据桥</string>
     <string name="about_device">设备</string>
     <string name="about_system">系统</string>
     <string name="about_open_log">查看运行日志</string>
     <string name="about_version_fmt">版本 %1$s</string>
-    <string name="about_intro_body">以 Shizuku 授予的 shell 权限读取 ETS 试题资源目录，自动剔除无 content.json 的文件夹，按时间以 A→B→C 顺序分组（已分组的保持稳定），分别解析 Part A / B / C 并去掉 HTML 标签后展示。支持底部 Dock 快捷操作、分组折叠动画、长按删除、定时清理、自动更新检查，以及本地运行日志导出。</string>
+    <string name="about_intro_body">通过 LSPosed 在 ETS 进程内使用其 AndroidKeyStore 密钥，把新版私有 papers 文本经 127.0.0.1 回环流式导出到本应用私有 papers_plain 镜像；旧版 resource 目录也由同一模块迁移。自动按时间以 A→B→C 顺序分组，分别解析 Part A / B / C 并去掉 HTML 标签后展示，同时保留折叠、清理和日志功能。</string>
 </resources>
