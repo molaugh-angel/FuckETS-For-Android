@@ -70,6 +70,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build signed Release APK
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew
@@ -81,8 +83,8 @@ jobs:
             echo "::error::Expected exactly one Release APK, found ${#apks[@]}"
             exit 1
           fi
-          cp "${apks[0]}" "release-files/FuckETS-${GITHUB_REF_NAME}-release.apk"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "release-files/FuckETS-${GITHUB_REF_NAME}-release.apk"
+          cp "${apks[0]}" "release-files/FuckETS-${RELEASE_TAG}-release.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "release-files/FuckETS-${RELEASE_TAG}-release.apk"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
