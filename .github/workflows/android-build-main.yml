@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '预发布版本标签，例如 v2.3-beta'
+        description: '正式发行版本标签，例如 v2.3'
         required: true
         type: string
 
@@ -94,22 +94,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Pre-release
+      - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           target_commitish: main
-          name: FuckETS ${{ inputs.release_tag || github.ref_name }} (预发布)
+          name: FuckETS ${{ inputs.release_tag || github.ref_name }}
           body: |
-            ## FuckETS ${{ inputs.release_tag || github.ref_name }} — 预发布测试版
+            ## FuckETS ${{ inputs.release_tag || github.ref_name }} — 正式发行版
 
             此版本由 GitHub Actions 执行 Release 构建，并使用项目配置的 JKS 密钥签名。
-            当前仍为预发布测试版，不代表正式发行版。请在安装前备份应用数据。
+            此版本为正式发行版。请在安装前备份应用数据。
             请妥善保管签名密钥；后续更新需要继续使用同一密钥。
           files: release-files/*.apk
           draft: false
-          prerelease: true
+          prerelease: false
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
