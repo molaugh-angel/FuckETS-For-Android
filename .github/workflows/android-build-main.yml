@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '预发布版本标签，例如 v2.3-beta；留空则只构建 Debug 测试版'
-        required: false
+        description: '预发布版本标签，例如 v2.3-beta'
+        required: true
         type: string
 
 permissions:
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build signed Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -44,22 +44,55 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK (Pre-release test)
+      - name: Restore release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required GitHub Actions secret for ${name}"
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="$RUNNER_TEMP/release-signing.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+          {
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK
+        run: |
+          set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew --no-daemon clean assembleDebug
+          ./gradlew --no-daemon clean assembleRelease
           mkdir -p release-files
-          cp app/build/outputs/apk/debug/*.apk "release-files/FuckETS-${{ inputs.release_tag || github.ref_name }}-debug.apk"
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one Release APK, found ${#apks[@]}"
+            exit 1
+          fi
+          cp "${apks[0]}" "release-files/FuckETS-${GITHUB_REF_NAME}-release.apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "release-files/FuckETS-${GITHUB_REF_NAME}-release.apk"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FuckETS-${{ inputs.release_tag || github.ref_name }}-apk
+          name: FuckETS-${{ inputs.release_tag || github.ref_name }}-release-apk
           path: release-files/*.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Pre-release
         if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         uses: softprops/action-gh-release@v2
         with:
@@ -67,10 +100,11 @@ jobs:
           target_commitish: main
           name: FuckETS ${{ inputs.release_tag || github.ref_name }} (预发布)
           body: |
-            ## FuckETS ${{ inputs.release_tag || github.ref_name }}
+            ## FuckETS ${{ inputs.release_tag || github.ref_name }} — 预发布测试版
 
-            正式发行版（Release），已使用项目签名密钥签名。
-            首次安装新签名版本前，可能需要卸载旧签名版本。请保留签名密钥用于后续更新。
+            此版本由 GitHub Actions 执行 Release 构建，并使用项目配置的 JKS 密钥签名。
+            当前仍为预发布测试版，不代表正式发行版。请在安装前备份应用数据。
+            请妥善保管签名密钥；后续更新需要继续使用同一密钥。
           files: release-files/*.apk
           draft: false
           prerelease: true
