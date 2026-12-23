@@ -25,7 +25,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && 'main' || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != '' && 'main' || github.ref }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -71,7 +71,7 @@ jobs:
 
       - name: Build signed Release APK
         env:
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
           chmod +x ./gradlew
